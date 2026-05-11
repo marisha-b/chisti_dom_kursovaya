@@ -27,12 +27,11 @@ async function loadAllComponents() {
         initWorkerModal();
         initOrderButton();
         
-        // Обновляем UI навигации после загрузки компонентов
+        if (typeof window.updateClientAuthUI === 'function') {
+            window.updateClientAuthUI();
+        }
         if (typeof window.updateCabinetButton === 'function') {
             window.updateCabinetButton();
-        }
-        if (typeof window.updateHeaderButton === 'function') {
-            window.updateHeaderButton();
         }
     }, 500);
 }
@@ -114,14 +113,11 @@ function initClientModal() {
                     alert(`Добро пожаловать, ${data.user.name || data.user.full_name}!`);
                     modal.classList.remove('active');
                     
-                    if (typeof window.updateCabinetButton === 'function') {
-                        window.updateCabinetButton();
-                    }
-                    if (typeof window.updateHeaderButton === 'function') {
-                        window.updateHeaderButton();
+                    if (typeof window.updateClientAuthUI === 'function') {
+                        window.updateClientAuthUI();
                     }
                     
-                    window.location.reload();
+                    window.location.href = 'client-cabinet.html';
                 } else {
                     if (errorDiv) {
                         errorDiv.textContent = data.error || 'Неверный телефон или пароль';

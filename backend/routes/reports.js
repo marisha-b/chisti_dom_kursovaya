@@ -5,7 +5,6 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 
-// Настройка загрузки файлов
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
         const dir = path.join(__dirname, '../../frontend/uploads');
@@ -19,7 +18,22 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-// ========== ПОЛУЧЕНИЕ ОТЧЁТОВ ==========
+// Функция для очистки кэша после изменений
+function clearRelatedCache(orderId, clientId, workerId, shiftId) {
+    if (global.appCache) {
+        if (orderId) global.appCache.del(`/api/orders/details/${orderId}`);
+        if (clientId) global.appCache.del(`/api/orders/client-id/${clientId}`);
+        if (workerId) {
+            global.appCache.del(`/api/shifts/worker/${workerId}`);
+            global.appCache.del(`/api/workers/${workerId}/stats`);
+            global.appCache.del(`/api/salary/worker/${workerId}`);
+        }
+        global.appCache.del('/api/orders/new-orders');
+        global.appCache.del('/api/orders/all-orders');
+        global.appCache.del('/api/reports/all');
+        console.log(`🗑️ Кэш очищен (order:${orderId}, worker:${workerId})`);
+    }
+}
 
 // Получить все отчёты (для менеджера)
 router.get('/all', async (req, res) => {
@@ -37,6 +51,7 @@ router.get('/all', async (req, res) => {
                 s.start_time,
                 s.end_time,
                 s.order_id,
+                s.actual_hours,
                 o.address
             FROM reports r
             JOIN shifts s ON r.shift_id = s.id
@@ -44,10 +59,9 @@ router.get('/all', async (req, res) => {
             LEFT JOIN orders o ON s.order_id = o.id
             ORDER BY r.submitted_at DESC
         `);
-        console.log(`📸 Найдено отчётов: ${result.rows.length}`);
         res.json(result.rows);
     } catch (err) {
-        console.error('Ошибка получения всех отчётов:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
@@ -56,7 +70,7 @@ router.get('/all', async (req, res) => {
 router.get('/worker/:workerId', async (req, res) => {
     try {
         const result = await pool.query(`
-            SELECT r.*, s.shift_date, s.start_time, s.end_time, o.address
+            SELECT r.*, s.shift_date, s.start_time, s.end_time, o.address, s.status as shift_status, s.actual_hours
             FROM reports r
             JOIN shifts s ON r.shift_id = s.id
             LEFT JOIN orders o ON s.order_id = o.id
@@ -65,7 +79,7 @@ router.get('/worker/:workerId', async (req, res) => {
         `, [req.params.workerId]);
         res.json(result.rows);
     } catch (err) {
-        console.error('Ошибка получения отчётов сотрудника:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
@@ -75,7 +89,7 @@ router.get('/order/:orderId', async (req, res) => {
     try {
         const { orderId } = req.params;
         const result = await pool.query(`
-            SELECT r.*, u.full_name as worker_name, s.shift_date
+            SELECT r.*, u.full_name as worker_name, s.shift_date, s.actual_hours
             FROM reports r
             JOIN shifts s ON r.shift_id = s.id
             JOIN users u ON s.worker_id = u.id
@@ -84,7 +98,7 @@ router.get('/order/:orderId', async (req, res) => {
         `, [orderId]);
         res.json(result.rows);
     } catch (err) {
-        console.error('Ошибка получения отчётов по заказу:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
@@ -105,8 +119,10 @@ router.get('/:id', async (req, res) => {
                 s.shift_date,
                 s.start_time,
                 s.end_time,
+                s.actual_hours,
                 u.full_name as worker_name,
-                o.address
+                o.address,
+                s.worker_id
             FROM reports r
             JOIN shifts s ON r.shift_id = s.id
             JOIN users u ON s.worker_id = u.id
@@ -125,8 +141,6 @@ router.get('/:id', async (req, res) => {
     }
 });
 
-// ========== СОЗДАНИЕ ОТЧЁТА ==========
-
 // Добавить отчёт
 router.post('/', upload.fields([{ name: 'before_photo' }, { name: 'after_photo' }]), async (req, res) => {
     try {
@@ -136,17 +150,37 @@ router.post('/', upload.fields([{ name: 'before_photo' }, { name: 'after_photo' 
         
         console.log(`📸 Создание отчёта для смены ${shift_id}`);
         
+        // Получаем информацию о смене
+        const shiftInfo = await pool.query(`
+            SELECT s.order_id, s.worker_id, s.start_time, s.end_time, o.client_id
+            FROM shifts s
+            LEFT JOIN orders o ON s.order_id = o.id
+            WHERE s.id = $1
+        `, [shift_id]);
+        
+        const orderId = shiftInfo.rows[0]?.order_id;
+        const workerId = shiftInfo.rows[0]?.worker_id;
+        const clientId = shiftInfo.rows[0]?.client_id;
+        const startTime = shiftInfo.rows[0]?.start_time;
+        const endTime = shiftInfo.rows[0]?.end_time;
+        
+        // Рассчитываем отработанные часы
+        let actualHours = 3;
+        if (startTime && endTime) {
+            const [startHour, startMinute] = startTime.split(':').map(Number);
+            const [endHour, endMinute] = endTime.split(':').map(Number);
+            actualHours = (endHour + endMinute/60) - (startHour + startMinute/60);
+            actualHours = Math.round(actualHours * 10) / 10;
+        }
+        
+        console.log(`⏱️ Отработано часов: ${actualHours}`);
+        
         const result = await pool.query(
             'INSERT INTO reports (shift_id, before_photo_url, after_photo_url, comment, submitted_at) VALUES ($1, $2, $3, $4, NOW()) RETURNING *',
             [shift_id, beforePhoto, afterPhoto, comment]
         );
         
-        // Обновляем статус смены на "completed"
-        await pool.query('UPDATE shifts SET status = $1 WHERE id = $2', ['completed', shift_id]);
-        
-        // Обновляем статус заказа, если все смены выполнены
-        const shift = await pool.query('SELECT order_id FROM shifts WHERE id = $1', [shift_id]);
-        const orderId = shift.rows[0].order_id;
+        await pool.query('UPDATE shifts SET status = $1, actual_hours = $2 WHERE id = $3', ['completed', actualHours, shift_id]);
         
         if (orderId) {
             const remainingShifts = await pool.query(
@@ -159,11 +193,12 @@ router.post('/', upload.fields([{ name: 'before_photo' }, { name: 'after_photo' 
                 console.log(`✅ Заказ #${orderId} выполнен полностью`);
             } else {
                 await pool.query('UPDATE orders SET status = $1 WHERE id = $2', ['in_progress', orderId]);
-                console.log(`🔄 Заказ #${orderId} в процессе выполнения`);
             }
         }
         
-        console.log(`✅ Отчёт для смены ${shift_id} сохранён`);
+        clearRelatedCache(orderId, clientId, workerId, shift_id);
+        
+        console.log(`✅ Отчёт для смены ${shift_id} сохранён, отработано ${actualHours} часов`);
         res.json(result.rows[0]);
         
     } catch (err) {
@@ -172,21 +207,28 @@ router.post('/', upload.fields([{ name: 'before_photo' }, { name: 'after_photo' 
     }
 });
 
-// ========== УДАЛЕНИЕ ОТЧЁТА ==========
-
 // Удалить отчёт
 router.delete('/:id', async (req, res) => {
     try {
         const { id } = req.params;
         
-        // Получаем информацию об отчёте перед удалением
-        const report = await pool.query('SELECT before_photo_url, after_photo_url FROM reports WHERE id = $1', [id]);
+        const report = await pool.query('SELECT before_photo_url, after_photo_url, shift_id FROM reports WHERE id = $1', [id]);
         
         if (report.rows.length === 0) {
             return res.status(404).json({ error: 'Отчёт не найден' });
         }
         
-        // Удаляем файлы
+        const shiftInfo = await pool.query(`
+            SELECT s.order_id, s.worker_id, o.client_id
+            FROM shifts s
+            LEFT JOIN orders o ON s.order_id = o.id
+            WHERE s.id = $1
+        `, [report.rows[0].shift_id]);
+        
+        const orderId = shiftInfo.rows[0]?.order_id;
+        const clientId = shiftInfo.rows[0]?.client_id;
+        const workerId = shiftInfo.rows[0]?.worker_id;
+        
         if (report.rows[0].before_photo_url) {
             const filePath = path.join(__dirname, '../../frontend', report.rows[0].before_photo_url);
             if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -196,8 +238,14 @@ router.delete('/:id', async (req, res) => {
             if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
         }
         
-        // Удаляем запись из базы
         await pool.query('DELETE FROM reports WHERE id = $1', [id]);
+        await pool.query('UPDATE shifts SET status = $1, actual_hours = $2 WHERE id = $3', ['scheduled', 0, report.rows[0].shift_id]);
+        
+        if (orderId) {
+            await pool.query('UPDATE orders SET status = $1 WHERE id = $2', ['in_progress', orderId]);
+        }
+        
+        clearRelatedCache(orderId, clientId, workerId, report.rows[0].shift_id);
         
         console.log(`🗑️ Отчёт #${id} удалён`);
         res.json({ success: true });

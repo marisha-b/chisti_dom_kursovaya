@@ -10,13 +10,15 @@ const PORT = process.env.PORT || 5000;
 // Создаём кэш с временем жизни 5 минут (300 секунд)
 const cache = new NodeCache({ stdTTL: 300, checkperiod: 60 });
 
+// Делаем кэш доступным для других модулей
+global.appCache = cache;
+
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // Middleware для кэширования GET запросов
 app.use('/api', (req, res, next) => {
-    // Кэшируем только GET запросы
     if (req.method === 'GET') {
         const cacheKey = req.originalUrl;
         const cachedData = cache.get(cacheKey);
@@ -26,10 +28,8 @@ app.use('/api', (req, res, next) => {
             return res.json(cachedData);
         }
         
-        // Сохраняем оригинальный res.json
         const originalJson = res.json;
         res.json = function(data) {
-            // Сохраняем в кэш
             cache.set(cacheKey, data);
             console.log(`💾 Cache SET: ${cacheKey}`);
             originalJson.call(this, data);
@@ -40,11 +40,10 @@ app.use('/api', (req, res, next) => {
 
 // Настройка кэширования статических файлов
 const staticOptions = {
-    maxAge: '1d', // кэшировать на 1 день
+    maxAge: '1d',
     immutable: true
 };
 
-// Раздаем статические файлы
 app.use(express.static(path.join(__dirname, '../frontend'), staticOptions));
 app.use(express.static(path.join(__dirname, '../frontend/components'), staticOptions));
 app.use(express.static(path.join(__dirname, '../'), staticOptions));
@@ -60,8 +59,10 @@ app.use('/api/workers', require('./routes/workers'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/reports', require('./routes/reports'));
+app.use('/api/payments', require('./routes/payments'));
+app.use('/api/salary', require('./routes/salary'));
 
-// Маршрут для очистки кэша (для админов)
+// Маршрут для очистки кэша
 app.post('/api/cache/clear', async (req, res) => {
     cache.flushAll();
     console.log('🗑️ Cache cleared');
@@ -105,17 +106,7 @@ app.get('/client-cabinet.html', (req, res) => {
     res.sendFile(path.join(__dirname, '../frontend/client-cabinet.html'));
 });
 
-// ========== ЗАПУСК СЕРВЕРА ==========
 app.listen(PORT, () => {
     console.log(`✅ Сервер запущен на http://localhost:${PORT}`);
     console.log(`📦 Кэш включён, TTL: 300 секунд`);
-    console.log(`📦 Доступные страницы:`);
-    console.log(`   - http://localhost:${PORT}/`);
-    console.log(`   - http://localhost:${PORT}/admin-cabinet.html`);
-    console.log(`   - http://localhost:${PORT}/manager-cabinet.html`);
-    console.log(`   - http://localhost:${PORT}/worker-cabinet.html`);
-    console.log(`   - http://localhost:${PORT}/client-cabinet.html`);
-    console.log(`   - http://localhost:${PORT}/prices.html`);
-    console.log(`   - http://localhost:${PORT}/order.html`);
-    console.log(`   - http://localhost:${PORT}/schedule.html`);
 });

@@ -19,6 +19,8 @@
         .btn-logout:hover { background: #990000; transform: translateY(-2px); }
         .btn-refresh { background: #8B7355; color: white; border: none; padding: 10px 25px; border-radius: 30px; cursor: pointer; transition: all 0.3s; margin-left: 10px; }
         .btn-refresh:hover { background: #5D4A36; transform: translateY(-2px); }
+        .btn-cache { background: #2196F3; color: white; border: none; padding: 10px 25px; border-radius: 30px; cursor: pointer; transition: all 0.3s; margin-left: 10px; }
+        .btn-cache:hover { background: #1976D2; transform: translateY(-2px); }
         
         .tabs { display: flex; gap: 15px; border-bottom: 2px solid #e8e0d5; margin-bottom: 30px; flex-wrap: wrap; }
         .tab-btn { padding: 12px 25px; background: none; border: none; font-size: 1rem; cursor: pointer; color: #666; border-radius: 30px 30px 0 0; transition: 0.3s; }
@@ -80,6 +82,7 @@
             .tabs { justify-content: center; }
             .order-header { flex-direction: column; align-items: flex-start; }
             .star-rating { font-size: 1.5rem; }
+            .btn-cache, .btn-refresh { margin-top: 10px; }
         }
     </style>
 </head>
@@ -94,6 +97,7 @@
             <div class="client-info" id="clientInfo">Загрузка...</div>
         </div>
         <div>
+            <button class="btn-cache" onclick="clearCacheAndReload()">🗑️ Очистить кэш</button>
             <button class="btn-refresh" onclick="loadOrders()">🔄 Обновить</button>
             <button class="btn-logout" onclick="logout()">🚪 Выйти</button>
         </div>
@@ -104,10 +108,12 @@
         <button class="tab-btn" data-tab="reviews">⭐ Мои отзывы</button>
     </div>
     
+    <!-- Заказы -->
     <div id="ordersPanel" class="tab-panel active">
         <div id="ordersContainer">Загрузка заказов...</div>
     </div>
     
+    <!-- Мои отзывы -->
     <div id="reviewsPanel" class="tab-panel">
         <div id="myReviewsContainer">Загрузка...</div>
     </div>
@@ -115,6 +121,7 @@
 
 <div id="footer-placeholder"></div>
 
+<!-- Модальное окно для фото -->
 <div id="photoModal" class="modal-overlay" onclick="closePhotoModal()">
     <div class="modal-content" onclick="event.stopPropagation()">
         <img id="modalPhoto" src="" alt="Фото отчёта">
@@ -124,6 +131,7 @@
 
 <script src="components/loader.js"></script>
 <script>
+    // Проверка авторизации
     let currentClient = JSON.parse(localStorage.getItem('client'));
     if (!currentClient) {
         window.location.href = 'index.html';
@@ -132,6 +140,25 @@
     const clientName = currentClient.name || currentClient.full_name || 'Клиент';
     document.getElementById('clientInfo').innerHTML = `${escapeHtml(clientName)}<br>📞 ${escapeHtml(currentClient.phone)}`;
     
+    // Очистка кэша и перезагрузка
+    async function clearCacheAndReload() {
+        try {
+            const res = await fetch('/api/cache/clear', { method: 'POST' });
+            if (res.ok) {
+                if (window.apiCache) window.apiCache.clear();
+                alert('✅ Кэш очищен');
+                loadOrders();
+                loadMyReviews();
+            } else {
+                alert('❌ Ошибка очистки кэша');
+            }
+        } catch(e) {
+            console.error(e);
+            location.reload();
+        }
+    }
+    
+    // Переключение вкладок
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.onclick = () => {
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -150,6 +177,7 @@
         return str.replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
     }
     
+    // Загрузка заказов
     async function loadOrders() {
         try {
             const container = document.getElementById('ordersContainer');
@@ -200,6 +228,7 @@
             const detailsDiv = document.getElementById(`details-content-${orderId}`);
             if (!detailsDiv) return;
             
+            // Услуги
             let servicesHtml = '<div class="services-list" onclick="event.stopPropagation()"><strong>🧹 Услуги:</strong>';
             if (data.services && data.services.length > 0) {
                 data.services.forEach(s => {
@@ -210,6 +239,7 @@
             }
             servicesHtml += '</div>';
             
+            // Сотрудники
             let workersHtml = '';
             if (data.workers && data.workers.length > 0) {
                 workersHtml = '<div class="services-list" onclick="event.stopPropagation()"><strong>👨‍🔧 Исполнители:</strong>';
@@ -219,6 +249,7 @@
                 workersHtml += '</div>';
             }
             
+            // Отчёты
             let reportsHtml = '';
             if (data.reports && data.reports.length > 0) {
                 reportsHtml = '<div class="services-list" onclick="event.stopPropagation()"><strong>📸 Отчёты по работе:</strong>';
@@ -236,6 +267,7 @@
                 reportsHtml += '</div>';
             }
             
+            // Проверяем есть ли уже отзыв
             let existingReview = null;
             try {
                 const reviewRes = await fetch(`/api/reviews/check?order_id=${orderId}&client_id=${currentClient.id}`);
@@ -422,6 +454,7 @@
     
     loadOrders();
     
+    // Бургер-меню
     const burger = document.getElementById('burgerMenu');
     const menu = document.getElementById('navMenu');
     if (burger && menu) {

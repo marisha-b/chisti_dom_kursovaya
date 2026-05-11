@@ -34,6 +34,7 @@
                     <div class="phone">+7 (950) 088 46 94</div>
                     <div class="email">info@chistidom.ru</div>
                 </div>
+                <button class="login-btn" id="headerLoginBtn">Войти</button>
             </div>
         </div>
     </div>
@@ -117,21 +118,67 @@
 <script src="script.js"></script>
 
 <script>
-document.addEventListener('DOMContentLoaded', function() {
-    const orderBtn = document.getElementById('mainOrderBtn');
-    if (orderBtn) {
-        orderBtn.addEventListener('click', function(e) {
-            e.preventDefault();
-            const client = localStorage.getItem('client');
-            if (!client) {
-                const modal = document.getElementById('clientModal');
-                if (modal) modal.classList.add('active');
-            } else {
-                window.location.href = 'order.html';
-            }
-        });
+// Кнопка входа в шапке
+const headerLoginBtn = document.getElementById('headerLoginBtn');
+if (headerLoginBtn) {
+    headerLoginBtn.onclick = function() {
+        const modal = document.getElementById('clientModal');
+        if (modal) modal.classList.add('active');
+    };
+}
+
+// Обновление кнопки после авторизации
+function updateHeaderButton() {
+    const client = localStorage.getItem('client');
+    const btn = document.getElementById('headerLoginBtn');
+    if (!btn) return;
+    
+    if (client) {
+        try {
+            const clientData = JSON.parse(client);
+            const name = clientData.name || clientData.full_name || 'Клиент';
+            btn.textContent = `👤 ${name}`;
+            btn.style.background = '#8B7355';
+            btn.style.border = 'none';
+            btn.onclick = function() {
+                window.location.href = 'client-cabinet.html';
+            };
+        } catch(e) {
+            console.error(e);
+        }
+    } else {
+        btn.textContent = 'Войти';
+        btn.style.background = 'rgba(255, 255, 255, 0.15)';
+        btn.style.border = '2px solid white';
+        btn.onclick = function() {
+            const modal = document.getElementById('clientModal');
+            if (modal) modal.classList.add('active');
+        };
     }
+}
+
+updateHeaderButton();
+window.updateHeaderButton = updateHeaderButton;
+
+// Слушаем изменения localStorage
+window.addEventListener('storage', function(e) {
+    if (e.key === 'client') updateHeaderButton();
 });
+
+// Кнопка заказа
+const orderBtn = document.getElementById('mainOrderBtn');
+if (orderBtn) {
+    orderBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        const client = localStorage.getItem('client');
+        if (!client) {
+            const modal = document.getElementById('clientModal');
+            if (modal) modal.classList.add('active');
+        } else {
+            window.location.href = 'order.html';
+        }
+    });
+}
 </script>
 
 </body>

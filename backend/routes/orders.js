@@ -2,17 +2,34 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../config/database');
 
-// Вспомогательная функция для расчета времени окончания
 function calculateEndTime(startTime, hours) {
     const [hour, minute] = startTime.split(':').map(Number);
     const endHour = hour + hours;
     return `${String(endHour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
+// Функция для очистки кэша после изменений
+function clearOrdersCache(clientId, orderId = null) {
+    if (global.appCache) {
+        global.appCache.del('/api/orders/new-orders');
+        global.appCache.del('/api/orders/all-orders');
+        
+        if (clientId) {
+            global.appCache.del(`/api/orders/client-id/${clientId}`);
+        }
+        
+        if (orderId) {
+            global.appCache.del(`/api/orders/details/${orderId}`);
+        }
+        
+        console.log(`🗑️ Очищен кэш заказов (client: ${clientId || 'all'}, order: ${orderId || 'none'})`);
+    }
+}
+
 // Создать заказ
 router.post('/', async (req, res) => {
     try {
-        const { client_id, client_name, client_phone, client_email, address, order_date, time_slot, comment, services, total_price } = req.body;
+        const { client_id, client_name, client_phone, client_email, address, order_date, time_slot, comment, services, total_price, payment_method } = req.body;
         
         let userId = client_id;
         
@@ -29,12 +46,13 @@ router.post('/', async (req, res) => {
             }
         }
         
-        // time_slot имеет формат "09:00" и означает время начала
         const start_time = time_slot || '09:00';
+        const payMethod = payment_method || 'cash';
         
         const order = await pool.query(
-            'INSERT INTO orders (client_id, address, order_date, time_slot, comment, total_price, status, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW()) RETURNING id',
-            [userId, address, order_date, start_time, comment, total_price, 'new']
+            `INSERT INTO orders (client_id, address, order_date, time_slot, comment, total_price, payment_method, payment_status, status, created_at) 
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()) RETURNING id`,
+            [userId, address, order_date, start_time, comment, total_price, payMethod, 'pending', 'new']
         );
         
         const orderId = order.rows[0].id;
@@ -46,7 +64,9 @@ router.post('/', async (req, res) => {
             );
         }
         
-        console.log(`📦 Новый заказ #${orderId} от клиента ${client_name} на ${order_date} в ${start_time}`);
+        clearOrdersCache(userId, orderId);
+        
+        console.log(`📦 Новый заказ #${orderId} от клиента ${client_name}`);
         res.json({ success: true, order_id: orderId });
     } catch (err) {
         console.error('Ошибка создания заказа:', err);
@@ -82,7 +102,7 @@ router.get('/client-id/:clientId', async (req, res) => {
     }
 });
 
-// Получить НОВЫЕ заказы (без назначенных сотрудников)
+// Получить НОВЫЕ заказы
 router.get('/new-orders', async (req, res) => {
     try {
         const result = await pool.query(`
@@ -92,15 +112,14 @@ router.get('/new-orders', async (req, res) => {
             WHERE o.status = 'new'
             ORDER BY o.created_at DESC
         `);
-        console.log(`📋 Найдено новых заказов: ${result.rows.length}`);
         res.json(result.rows);
     } catch (err) {
-        console.error('Ошибка получения новых заказов:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
 
-// Получить ВСЕ заказы для менеджера
+// Получить ВСЕ заказы
 router.get('/all-orders', async (req, res) => {
     try {
         const result = await pool.query(`
@@ -116,24 +135,20 @@ router.get('/all-orders', async (req, res) => {
             GROUP BY o.id, u.full_name, u.phone
             ORDER BY o.created_at DESC
         `);
-        console.log(`📋 Найдено всего заказов: ${result.rows.length}`);
         res.json(result.rows);
     } catch (err) {
-        console.error('Ошибка получения всех заказов:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
 
-// Назначить сотрудника на заказ (используем дату и время из заказа)
+// Назначить сотрудника на заказ
 router.post('/assign-worker', async (req, res) => {
     try {
         const { order_id, worker_id } = req.body;
         
-        console.log(`👨‍🔧 Назначение: заказ ${order_id}, сотрудник ${worker_id}`);
-        
-        // Получаем информацию о заказе (дату и время)
         const orderInfo = await pool.query(
-            'SELECT order_date, time_slot FROM orders WHERE id = $1',
+            'SELECT order_date, time_slot, client_id FROM orders WHERE id = $1',
             [order_id]
         );
         
@@ -143,18 +158,9 @@ router.post('/assign-worker', async (req, res) => {
         
         const orderDate = orderInfo.rows[0].order_date;
         const startTime = orderInfo.rows[0].time_slot || '09:00';
-        
-        console.log(`📅 Дата заказа: ${orderDate}, Время: ${startTime}`);
-        
-        // Проверяем, что дата не NULL
-        if (!orderDate) {
-            return res.status(400).json({ error: 'У заказа не указана дата выполнения' });
-        }
-        
-        // Длительность смены 3 часа
         const endTime = calculateEndTime(startTime, 3);
+        const clientId = orderInfo.rows[0].client_id;
         
-        // Проверяем, не назначен ли уже сотрудник на этот заказ
         const existing = await pool.query(
             'SELECT id FROM shifts WHERE order_id = $1 AND worker_id = $2',
             [order_id, worker_id]
@@ -164,26 +170,25 @@ router.post('/assign-worker', async (req, res) => {
             return res.status(400).json({ error: 'Сотрудник уже назначен на этот заказ' });
         }
         
-        // Создаем смену с датой и временем из заказа
         const result = await pool.query(
-            `INSERT INTO shifts (worker_id, order_id, shift_date, start_time, end_time, description, status) 
-             VALUES ($1, $2, $3, $4, $5, $6, 'scheduled') 
+            `INSERT INTO shifts (worker_id, order_id, shift_date, start_time, end_time, description, status, actual_hours) 
+             VALUES ($1, $2, $3, $4, $5, $6, 'scheduled', $7) 
              RETURNING *`,
-            [worker_id, order_id, orderDate, startTime, endTime, `Заказ #${order_id}`]
+            [worker_id, order_id, orderDate, startTime, endTime, `Заказ #${order_id}`, 3]
         );
         
-        // Обновляем статус заказа на "in_progress"
         await pool.query('UPDATE orders SET status = $1 WHERE id = $2', ['in_progress', order_id]);
         
-        console.log(`✅ Сотрудник ${worker_id} назначен на заказ #${order_id} на ${orderDate} в ${startTime}`);
+        clearOrdersCache(clientId, order_id);
+        
         res.json({ success: true, shift: result.rows[0] });
     } catch (err) {
-        console.error('Ошибка назначения сотрудника:', err);
+        console.error(err);
         res.status(500).json({ error: err.message });
     }
 });
 
-// Получить детали заказа с сотрудниками и отчетами
+// Получить детали заказа
 router.get('/details/:orderId', async (req, res) => {
     try {
         const { orderId } = req.params;
@@ -210,20 +215,19 @@ router.get('/details/:orderId', async (req, res) => {
             ORDER BY r.submitted_at DESC
         `, [orderId]);
         
-        // Получаем статус заказа
-        const orderStatus = await pool.query('SELECT status, order_date, time_slot FROM orders WHERE id = $1', [orderId]);
+        const orderStatus = await pool.query('SELECT status, payment_method, payment_status FROM orders WHERE id = $1', [orderId]);
         
         res.json({
             services: services.rows,
             workers: workers.rows,
             reports: reports.rows,
             status: orderStatus.rows[0]?.status || 'new',
-            order_date: orderStatus.rows[0]?.order_date,
-            time_slot: orderStatus.rows[0]?.time_slot
+            payment_method: orderStatus.rows[0]?.payment_method || 'cash',
+            payment_status: orderStatus.rows[0]?.payment_status || 'pending'
         });
     } catch (err) {
         console.error(err);
-        res.status(500).json({ error: 'Ошибка загрузки деталей заказа' });
+        res.status(500).json({ error: 'Ошибка загрузки деталей' });
     }
 });
 
@@ -259,10 +263,41 @@ router.post('/review', async (req, res) => {
             await pool.query('UPDATE workers SET rating = $1 WHERE user_id = $2', [newRating, worker_id]);
         }
         
+        if (global.appCache) {
+            global.appCache.del(`/api/reviews`);
+            global.appCache.del(`/api/reviews/worker/${worker_id}`);
+            global.appCache.del(`/api/orders/details/${order_id}`);
+        }
+        
         res.json(result.rows[0]);
     } catch (err) {
-        console.error('Ошибка добавления отзыва:', err);
+        console.error(err);
         res.status(500).json({ error: 'Ошибка сервера' });
+    }
+});
+
+// Обновить статус оплаты заказа
+router.post('/payment-status', async (req, res) => {
+    try {
+        const { order_id, payment_status } = req.body;
+        
+        const result = await pool.query(
+            'SELECT client_id FROM orders WHERE id = $1',
+            [order_id]
+        );
+        const clientId = result.rows[0]?.client_id;
+        
+        await pool.query(
+            'UPDATE orders SET payment_status = $1 WHERE id = $2',
+            [payment_status, order_id]
+        );
+        
+        clearOrdersCache(clientId, order_id);
+        
+        res.json({ success: true });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: err.message });
     }
 });
 
